@@ -13,10 +13,11 @@ class CurrencyPlugin
   match /e$/, method: :help, group: :exchange_group
   match /e /, method: :help, group: :exchange_group
 
-  def initialize(*args)
-    super
-    @host = 'api.frankfurter.app'
-  end
+  # Tried in order. Both take amount/from/to and answer with the same JSON.
+  ENDPOINTS = %w[
+    https://api.frankfurter.dev/v1/latest
+    https://allratestoday.com/api/compat/frankfurter/latest
+  ].freeze
 
   # Method to handle currency exchange commands
   def exchange(m, amount, from_currency, to_currency)
@@ -24,9 +25,7 @@ class CurrencyPlugin
     to_currency = to_currency.upcase
 
     begin
-      uri = URI("https://#{@host}/latest?amount=#{amount}&from=#{from_currency}&to=#{to_currency}")
-      response = Net::HTTP.get(uri)
-      data = JSON.parse(response)
+      data = fetch_rates(amount, from_currency, to_currency)
 
       if data['rates'] && data['rates'][to_currency]
         converted_amount = data['rates'][to_currency]
@@ -42,5 +41,28 @@ class CurrencyPlugin
   # Method to display help information
   def help(m)
     m.reply 'Money exchange: .e [AMOUNT] [FROM_CURRENCY] [TO_CURRENCY], e.g. .e 50 USD EUR'
+  end
+
+  private
+
+  # The next endpoint is only asked when the previous one cannot answer.
+  # 404 and 422 are answers: the currency is unknown.
+  def fetch_rates(amount, from_currency, to_currency)
+    error = nil
+
+    ENDPOINTS.each do |endpoint|
+      uri = URI("#{endpoint}?amount=#{amount}&from=#{from_currency}&to=#{to_currency}")
+      response = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 5, read_timeout: 5) do |http|
+        http.get(uri.request_uri)
+      end
+      return {} if response.is_a?(Net::HTTPNotFound) || response.is_a?(Net::HTTPUnprocessableEntity)
+      return JSON.parse(response.body) if response.is_a?(Net::HTTPSuccess)
+
+      error = "HTTP #{response.code}"
+    rescue StandardError => e
+      error = e.message
+    end
+
+    raise error
   end
 end
